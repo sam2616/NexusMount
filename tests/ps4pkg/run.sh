@@ -19,6 +19,7 @@ echo "== pkg index";      $CC $FLAGS -o $B/pkgindex tests/ps4pkg/pkgindex_test.c
 echo "== add-on copies";  $CC $FLAGS -o $B/accopy tests/ps4pkg/accopy_test.c ${S}accopy.c && $B/accopy
 echo "== klog repeats";   $CC $FLAGS -o $B/klogdup tests/ps4pkg/klogdup_test.c ${S}klogdup.c && $B/klogdup
 echo "== log with times"; $CC $FLAGS -o $B/log tests/ps4pkg/log_test.c ${S}logts.c -lpthread && $B/log
+echo "== storage identity"; $CC $FLAGS -o $B/storage tests/ps4pkg/storage_test.c src/nm_ps4pkg_storage.c && $B/storage
 echo "== web panel";      $CC $FLAGS -o $B/http tests/ps4pkg/http_test.c tests/ps4pkg/stubs.c ${S}web.c ${S}build.c ${S}crypto.c -lpthread && $B/http
 SQL=${SQLITE_INCLUDE:-}
 if [ -n "$SQL" ]; then

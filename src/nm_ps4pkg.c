@@ -59,6 +59,7 @@ void notify_system_info(const char *fmt, ...);
 #include "nm_ps4pkg_origin.h"
 #include "nm_ps4pkg_pkg.h"
 #include "nm_ps4pkg_pkgindex.h"
+#include "nm_ps4pkg_storage.h"
 #include "nm_ps4pkg_web.h"
 
 /* Embedded in NexusMount: the code of PS4Mount 0.8.0 (gasb07, GPL-3.0-or-later) runs here as
@@ -334,6 +335,7 @@ typedef struct {
     int has_patch;
     sfo_t app_sfo, patch_sfo;
     char name[128], ver[8], marker[PATH_MAX + 160];
+    uint64_t storage_id;
     char update_issue[256]; /* why patch.pkg was ignored, empty when used or absent */
     dlc_src_t *dlc; /* add-ons in use, then the ones turned off up to ndlc_all */
     int ndlc, ndlc_all;
@@ -342,6 +344,9 @@ typedef struct {
 } title_src_t;
 
 static pidx_t g_index[10]; /* usb0-7, ext0-1 */
+static uint64_t g_storage_id[10];
+static int g_storage_present[10], g_storage_identity_valid[10];
+static int g_storage_identity_unknown;
 
 static pidx_t *index_of(const char *root) { return &g_index[(root[5] == 'e' ? 8 : 0) + (root[8] - '0')]; }
 
@@ -625,6 +630,7 @@ static int src_open(title_src_t *t, const char *root, const char *tid) {
         for (int i = 0; i < 32; i++)
             snprintf(digest + i * 2, 3, "%02x", t->patch.digest[i]);
     snprintf(t->marker, sizeof(t->marker), "%s\n%s\n", t->dir, t->has_patch ? digest : "nopatch");
+    p4m_storage_identity(root, &t->storage_id);
     size_t dir_len = strlen(t->dir);
     if (strncmp(t->app_path, t->dir, dir_len) || (t->has_patch && strncmp(t->patch_path, t->dir, dir_len))) {
         /* used where they are: moving a pkg adds the game again. Organized games keep their
@@ -662,6 +668,8 @@ static int src_open(title_src_t *t, const char *root, const char *tid) {
         n = strlen(t->marker);
         snprintf(t->marker + n, sizeof(t->marker) - n, "\n");
     }
+    if (t->storage_id)
+        p4m_storage_marker_append(t->marker, sizeof(t->marker), t->storage_id);
     return 0;
 }
 
@@ -1798,27 +1806,27 @@ static int installed_internally(const char *tid) {
     return exists(p);
 }
 
-/* The marker without the drive name: "/mnt/usb0/ps4/<TID>..." -> "/ps4/<TID>...".
- * Drives are named in the order they are mounted, so the same drive can come back
- * under another name; the registration does not depend on it. */
-static const char *skip_drive(const char *marker) {
-    if (strncmp(marker, "/mnt/", 5))
-        return marker;
-    const char *s = strchr(marker + 5, '/');
-    return s ? s : marker;
-}
-
-/* The stored marker, without the drive name, is expected; it is copied to stored. */
-static int marker_matches(const char *tid, const char *expected, char *stored, size_t len) {
-    char path[64], buf[PATH_MAX + 256] = {0};
+static int read_source_marker(const char *tid, char *marker, size_t len) {
+    char path[64];
     snprintf(path, sizeof(path), STATE_DIR "/%s.src", tid);
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return 0;
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    ssize_t n = read(fd, marker, len - 1);
     close(fd);
-    snprintf(stored, len, "%s", buf);
-    return n > 0 && !strcmp(skip_drive(buf), skip_drive(expected));
+    if (n <= 0)
+        return 0;
+    marker[n] = 0;
+    return 1;
+}
+
+/* The stored marker is copied to stored. */
+static int marker_matches(const char *tid, const char *expected, char *stored, size_t len) {
+    char marker[PATH_MAX + 256];
+    if (!read_source_marker(tid, marker, sizeof(marker)))
+        return 0;
+    snprintf(stored, len, "%s", marker);
+    return p4m_storage_marker_matches(marker, expected);
 }
 
 /* A registered game whose drive came back under another name: the links and records
@@ -2567,6 +2575,37 @@ static void scan_root(const char *root, int fresh, int reconnected) {
         notify("%s: %d of %d game(s) added%s", label, ok, pending, ok == pending ? ", ready to play" : "");
 }
 
+static void storage_root(int index, char root[32]) {
+    if (index < 8)
+        snprintf(root, 32, "/mnt/usb%d", index);
+    else
+        snprintf(root, 32, "/mnt/ext%d", index - 8);
+}
+
+static void enumerate_storage(void) {
+    g_storage_identity_unknown = 0;
+    char root[32];
+    for (int i = 0; i < 10; i++) {
+        storage_root(i, root);
+        g_storage_present[i] = is_mountpoint(root);
+        g_storage_id[i] = 0;
+        g_storage_identity_valid[i] =
+            g_storage_present[i] && p4m_storage_identity(root, &g_storage_id[i]);
+        if (g_storage_present[i] && !g_storage_identity_valid[i])
+            g_storage_identity_unknown = 1;
+    }
+}
+
+static int current_root_for_identity(uint64_t identity, char root[32]) {
+    for (int i = 0; i < 10; i++) {
+        if (g_storage_identity_valid[i] && g_storage_id[i] == identity) {
+            storage_root(i, root);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Releases mounts over /user/app/<TID> of older versions, which mounted the drive
  * folder itself, once that folder is gone. The internal folders mounted now stay
  * while the drive is away (rest mode powers drives off): their pkg links simply
@@ -2580,39 +2619,63 @@ static void release_stale(void) {
         size_t n = strlen(e->d_name);
         if (n != 13 || strcmp(e->d_name + 9, ".src"))
             continue;
-        char tid[10], target[64], from[PATH_MAX], pkg_path[PATH_MAX + 16];
+        char tid[10], target[64], from[PATH_MAX], marker[PATH_MAX + 256];
         snprintf(tid, sizeof(tid), "%.9s", e->d_name);
         snprintf(target, sizeof(target), "/user/app/%s", tid);
-        if (!mounted_from(target, from, sizeof(from)) || strncmp(from, "/mnt/", 5))
+        if (!read_source_marker(tid, marker, sizeof(marker)))
             continue;
-        snprintf(pkg_path, sizeof(pkg_path), "%s/app.pkg", from);
-        if (!exists(pkg_path)) {
-            printf("[scan] releasing %s (source gone)\n", target);
-            managed_t *m = managed_by(tid, NULL);
-            if (m) {
-                unmount_title(tid, m->dlc_tids, m->ndlc_tids);
-                m->used = 0;
-            } else {
-                unmount_title(tid, NULL, 0);
-            }
+        uint64_t old_identity;
+        if (!p4m_storage_marker_identity(marker, &old_identity))
+            continue;
+        char current_root[32], current_source[PATH_MAX], pkg_path[PATH_MAX + 16];
+        int current = current_root_for_identity(old_identity, current_root);
+        if (!current)
+            continue;
+        if (!p4m_storage_marker_source_for_root(marker, current_root,
+                                                current_source,
+                                                sizeof(current_source)))
+            continue;
+        snprintf(pkg_path, sizeof(pkg_path), "%s/app.pkg", current_source);
+        if (exists(pkg_path))
+            continue;
+        if (g_storage_identity_unknown)
+            continue;
+        if (!mounted_from(target, from, sizeof(from)))
+            continue;
+        printf("[scan] releasing %s (source gone)\n", target);
+        managed_t *m = managed_by(tid, NULL);
+        if (m) {
+            unmount_title(tid, m->dlc_tids, m->ndlc_tids);
+            m->used = 0;
+        } else {
+            unmount_title(tid, NULL, 0);
         }
     }
     closedir(d);
 }
 
 static void scan_all(void) {
-    static int seen[10], first = 1;
+    static int seen[10], seen_identity_valid[10], first = 1;
+    static uint64_t seen_identity[10];
+    enumerate_storage();
     release_stale();
     char root[32];
     for (int i = 0; i < 10; i++) {
-        if (i < 8)
-            snprintf(root, sizeof(root), "/mnt/usb%d", i);
-        else
-            snprintf(root, sizeof(root), "/mnt/ext%d", i - 8);
-        int present = is_mountpoint(root);
+        storage_root(i, root);
+        int present = g_storage_present[i];
+        int identity_changed =
+            present && seen[i] && g_storage_identity_valid[i] &&
+            (!seen_identity_valid[i] || seen_identity[i] != g_storage_id[i]);
+        int identity_lost =
+            present && !g_storage_identity_valid[i] &&
+            seen_identity_valid[i];
         if (present)
-            scan_root(root, !seen[i] || g_manual_scan, !seen[i] && !first);
+            scan_root(root, !seen[i] || g_manual_scan || identity_changed ||
+                            identity_lost,
+                     (!seen[i] && !first) || identity_changed);
         seen[i] = present;
+        seen_identity_valid[i] = g_storage_identity_valid[i];
+        seen_identity[i] = g_storage_id[i];
     }
     ac_submit(); /* the add-ons of every game, in one batch */
     first = 0;
