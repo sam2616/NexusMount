@@ -182,11 +182,11 @@ sm_shellcore_bridge_setsockopt:
     /* Build { 30, AF_UNIX, "/system_tmp/nexusmount.sock" } on the stack. */
     movabsq $(0x65747379732f0100 | SM_SHELLCORE_BRIDGE_SOCKADDR_SIZE), %rax
     movq %rax, -128(%rbp)
-    movabsq $0x68732f706d745f6d, %rax
+    movabsq $0x656e2f706d745f6d, %rax
     movq %rax, -120(%rbp)
-    movabsq $0x6e756f6d776f6461, %rax
+    movabsq $0x746e756f6d737578, %rax
     movq %rax, -112(%rbp)
-    movabsq $0x00006b636f732e74, %rax
+    movabsq $0x00006b636f732e, %rax
     movq %rax, -104(%rbp)
 
     /* connect(fd, &sockaddr, sockaddr.sun_len) */
