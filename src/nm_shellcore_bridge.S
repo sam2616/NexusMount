@@ -179,7 +179,7 @@ sm_shellcore_bridge_setsockopt:
     testl %eax, %eax
     jne 7f
 
-    /* Build { 31, AF_UNIX, "/system_tmp/nexusmount.sock" } on the stack. */
+    /* Build { 30, AF_UNIX, "/system_tmp/nexusmount.sock" } on the stack. */
     movabsq $(0x65747379732f0100 | SM_SHELLCORE_BRIDGE_SOCKADDR_SIZE), %rax
     movq %rax, -128(%rbp)
     movabsq $0x68732f706d745f6d, %rax
