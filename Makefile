@@ -38,7 +38,7 @@ HEADERS := $(wildcard include/*.h)
 L10N_CATALOGS := $(wildcard include/lang/*.inc)
 
 # Targets
-all: nexusmountplus.elf
+all: nexusmount.elf
 
 .PHONY: json-c
 json-c: $(JSON_C_LIB)
@@ -54,7 +54,7 @@ usb-info.elf: tools/usb_info.c
 	$(PS5_PAYLOAD_SDK)/bin/prospero-strip --strip-all $@
 
 # Build Daemon
-nexusmountplus.elf: $(OBJS) $(KERNEL_SYS_STUB_SO) $(JSON_C_LIB)
+nexusmount.elf: $(OBJS) $(KERNEL_SYS_STUB_SO) $(JSON_C_LIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(KERNEL_SYS_STUB_SO) $(LIBS)
 	$(PS5_PAYLOAD_SDK)/bin/prospero-strip --strip-all $@
 
@@ -108,4 +108,4 @@ src/%.o: src/%.S
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f nexusmountplus.elf usb-info.elf api-test.elf kill.elf src/*.o $(KERNEL_SYS_STUB_SO) $(ASSET_SRCS) $(PS4PKG_PAGE_HDR) $(PS4PKG_PDB_HDR)
+	rm -f nexusmount.elf nexusmountplus.elf usb-info.elf api-test.elf kill.elf src/*.o $(KERNEL_SYS_STUB_SO) $(ASSET_SRCS) $(PS4PKG_PAGE_HDR) $(PS4PKG_PDB_HDR)
