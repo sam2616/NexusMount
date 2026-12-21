@@ -87,7 +87,8 @@ int main(void) {
     const char *r;
     printf("pages\n");
     r = ask("GET / HTTP/1.1\r\n\r\n");
-    CHECK(status(r, "200") && strstr(r, "text/html") && strstr(r, "<title>PS4Mount</title>"));
+    CHECK(status(r, "200") && strstr(r, "text/html") &&
+          strstr(r, "<title>NexusMount PS4 PKG</title>"));
     CHECK(strstr(r, "location.replace('/legacy')") != NULL);
     r = ask("GET /legacy HTTP/1.1\r\n\r\n");
     CHECK(status(r, "200") && strstr(r, "id=\"v-pick\"") && !strstr(r, "</dialog>"));
