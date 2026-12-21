@@ -5,10 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-bool p4m_storage_identity(const char *root, uint64_t *id_out);
+bool p4m_storage_identity(const char *root, char *identity_out,
+                          size_t identity_size);
 bool p4m_storage_marker_append(char *marker, size_t marker_size,
-                               uint64_t identity);
-bool p4m_storage_marker_identity(const char *marker, uint64_t *identity_out);
+                               const char *identity);
+bool p4m_storage_marker_identity(const char *marker, char *identity_out,
+                                 size_t identity_size);
 bool p4m_storage_marker_matches(const char *stored, const char *expected);
 bool p4m_storage_marker_source_for_root(const char *marker,
                                         const char *root, char *source_out,

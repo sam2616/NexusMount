@@ -335,7 +335,7 @@ typedef struct {
     int has_patch;
     sfo_t app_sfo, patch_sfo;
     char name[128], ver[8], marker[PATH_MAX + 160];
-    uint64_t storage_id;
+    char storage_id[128];
     char update_issue[256]; /* why patch.pkg was ignored, empty when used or absent */
     dlc_src_t *dlc; /* add-ons in use, then the ones turned off up to ndlc_all */
     int ndlc, ndlc_all;
@@ -344,7 +344,7 @@ typedef struct {
 } title_src_t;
 
 static pidx_t g_index[10]; /* usb0-7, ext0-1 */
-static uint64_t g_storage_id[10];
+static char g_storage_id[10][128];
 static int g_storage_present[10], g_storage_identity_valid[10];
 static int g_storage_identity_unknown;
 
@@ -630,7 +630,7 @@ static int src_open(title_src_t *t, const char *root, const char *tid) {
         for (int i = 0; i < 32; i++)
             snprintf(digest + i * 2, 3, "%02x", t->patch.digest[i]);
     snprintf(t->marker, sizeof(t->marker), "%s\n%s\n", t->dir, t->has_patch ? digest : "nopatch");
-    p4m_storage_identity(root, &t->storage_id);
+    p4m_storage_identity(root, t->storage_id, sizeof(t->storage_id));
     size_t dir_len = strlen(t->dir);
     if (strncmp(t->app_path, t->dir, dir_len) || (t->has_patch && strncmp(t->patch_path, t->dir, dir_len))) {
         /* used where they are: moving a pkg adds the game again. Organized games keep their
@@ -668,7 +668,7 @@ static int src_open(title_src_t *t, const char *root, const char *tid) {
         n = strlen(t->marker);
         snprintf(t->marker + n, sizeof(t->marker) - n, "\n");
     }
-    if (t->storage_id)
+    if (t->storage_id[0])
         p4m_storage_marker_append(t->marker, sizeof(t->marker), t->storage_id);
     return 0;
 }
@@ -2588,17 +2588,20 @@ static void enumerate_storage(void) {
     for (int i = 0; i < 10; i++) {
         storage_root(i, root);
         g_storage_present[i] = is_mountpoint(root);
-        g_storage_id[i] = 0;
+        g_storage_id[i][0] = '\0';
         g_storage_identity_valid[i] =
-            g_storage_present[i] && p4m_storage_identity(root, &g_storage_id[i]);
+            g_storage_present[i] &&
+            p4m_storage_identity(root, g_storage_id[i],
+                                 sizeof(g_storage_id[i]));
         if (g_storage_present[i] && !g_storage_identity_valid[i])
             g_storage_identity_unknown = 1;
     }
 }
 
-static int current_root_for_identity(uint64_t identity, char root[32]) {
+static int current_root_for_identity(const char *identity, char root[32]) {
     for (int i = 0; i < 10; i++) {
-        if (g_storage_identity_valid[i] && g_storage_id[i] == identity) {
+        if (g_storage_identity_valid[i] &&
+            !strcmp(g_storage_id[i], identity)) {
             storage_root(i, root);
             return 1;
         }
@@ -2624,20 +2627,23 @@ static void release_stale(void) {
         snprintf(target, sizeof(target), "/user/app/%s", tid);
         if (!read_source_marker(tid, marker, sizeof(marker)))
             continue;
-        uint64_t old_identity;
-        if (!p4m_storage_marker_identity(marker, &old_identity))
+        char old_identity[128];
+        if (!p4m_storage_marker_identity(marker, old_identity,
+                                         sizeof(old_identity)))
             continue;
         char current_root[32], current_source[PATH_MAX], pkg_path[PATH_MAX + 16];
         int current = current_root_for_identity(old_identity, current_root);
-        if (!current)
+        if (current) {
+            if (!p4m_storage_marker_source_for_root(marker, current_root,
+                                                    current_source,
+                                                    sizeof(current_source)))
+                continue;
+            snprintf(pkg_path, sizeof(pkg_path), "%s/app.pkg", current_source);
+            if (exists(pkg_path))
+                continue;
+        } else if (g_storage_identity_unknown) {
             continue;
-        if (!p4m_storage_marker_source_for_root(marker, current_root,
-                                                current_source,
-                                                sizeof(current_source)))
-            continue;
-        snprintf(pkg_path, sizeof(pkg_path), "%s/app.pkg", current_source);
-        if (exists(pkg_path))
-            continue;
+        }
         if (g_storage_identity_unknown)
             continue;
         if (!mounted_from(target, from, sizeof(from)))
@@ -2656,7 +2662,7 @@ static void release_stale(void) {
 
 static void scan_all(void) {
     static int seen[10], seen_identity_valid[10], first = 1;
-    static uint64_t seen_identity[10];
+    static char seen_identity[10][128];
     enumerate_storage();
     release_stale();
     char root[32];
@@ -2665,7 +2671,8 @@ static void scan_all(void) {
         int present = g_storage_present[i];
         int identity_changed =
             present && seen[i] && g_storage_identity_valid[i] &&
-            (!seen_identity_valid[i] || seen_identity[i] != g_storage_id[i]);
+            (!seen_identity_valid[i] ||
+             strcmp(seen_identity[i], g_storage_id[i]));
         int identity_lost =
             present && !g_storage_identity_valid[i] &&
             seen_identity_valid[i];
@@ -2675,7 +2682,8 @@ static void scan_all(void) {
                      (!seen[i] && !first) || identity_changed);
         seen[i] = present;
         seen_identity_valid[i] = g_storage_identity_valid[i];
-        seen_identity[i] = g_storage_id[i];
+        snprintf(seen_identity[i], sizeof(seen_identity[i]), "%s",
+                 g_storage_id[i]);
     }
     ac_submit(); /* the add-ons of every game, in one batch */
     first = 0;

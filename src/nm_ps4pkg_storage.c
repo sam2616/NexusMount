@@ -1,33 +1,30 @@
 #include "nm_ps4pkg_storage.h"
 
-#include <errno.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 
-bool p4m_storage_identity(const char *root, uint64_t *id_out) {
-  if (!root || !id_out)
+bool p4m_storage_identity(const char *root, char *identity_out,
+                          size_t identity_size) {
+  if (!root || !identity_out || identity_size == 0)
     return false;
 
   struct statfs fs;
   if (statfs(root, &fs) != 0)
     return false;
 
-  uint64_t id;
-  _Static_assert(sizeof(fs.f_fsid) == sizeof(id),
-                 "filesystem identity ABI");
-  memcpy(&id, &fs.f_fsid, sizeof(id));
-  if (id == 0)
+  const char *source = fs.f_mntfromname;
+  if (!source[0] || !strcmp(source, "none") ||
+      strncmp(source, "/dev/", 5) != 0)
     return false;
 
-  *id_out = id;
-  return true;
+  int written = snprintf(identity_out, identity_size, "%s", source);
+  return written >= 0 && (size_t)written < identity_size;
 }
 
 bool p4m_storage_marker_append(char *marker, size_t marker_size,
-                               uint64_t identity) {
-  if (!marker || marker_size == 0)
+                               const char *identity) {
+  if (!marker || marker_size == 0 || !identity || !identity[0])
     return false;
 
   size_t used = strnlen(marker, marker_size);
@@ -35,28 +32,28 @@ bool p4m_storage_marker_append(char *marker, size_t marker_size,
     return false;
 
   int written = snprintf(marker + used, marker_size - used,
-                         "fsid %016llx\n",
-                         (unsigned long long)identity);
+                         "dev %s\n", identity);
   return written >= 0 && (size_t)written < marker_size - used;
 }
 
-bool p4m_storage_marker_identity(const char *marker,
-                                 uint64_t *identity_out) {
-  if (!marker || !identity_out)
+bool p4m_storage_marker_identity(const char *marker, char *identity_out,
+                                 size_t identity_size) {
+  if (!marker || !identity_out || identity_size == 0)
     return false;
 
-  const char *line = strstr(marker, "\nfsid ");
+  const char *line = strstr(marker, "\ndev ");
   if (!line)
     return false;
-  line += 6;
-
-  errno = 0;
-  char *end = NULL;
-  unsigned long long value = strtoull(line, &end, 16);
-  if (errno != 0 || end == line || end[0] != '\n' || end[1] != '\0')
+  line += 5;
+  const char *end = strchr(line, '\n');
+  if (!end || end[1] != '\0')
     return false;
 
-  *identity_out = (uint64_t)value;
+  size_t length = (size_t)(end - line);
+  if (length == 0 || length >= identity_size)
+    return false;
+  memcpy(identity_out, line, length);
+  identity_out[length] = '\0';
   return true;
 }
 
@@ -68,11 +65,13 @@ static const char *skip_drive(const char *marker) {
 }
 
 bool p4m_storage_marker_matches(const char *stored, const char *expected) {
-  uint64_t stored_identity, expected_identity;
-  if (!p4m_storage_marker_identity(stored, &stored_identity) ||
-      !p4m_storage_marker_identity(expected, &expected_identity))
+  char stored_identity[128], expected_identity[128];
+  if (!p4m_storage_marker_identity(stored, stored_identity,
+                                   sizeof(stored_identity)) ||
+      !p4m_storage_marker_identity(expected, expected_identity,
+                                   sizeof(expected_identity)))
     return false;
-  return stored_identity == expected_identity &&
+  return !strcmp(stored_identity, expected_identity) &&
          strcmp(skip_drive(stored), skip_drive(expected)) == 0;
 }
 
